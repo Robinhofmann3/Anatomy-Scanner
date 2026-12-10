@@ -70,8 +70,8 @@ export function createAssistant({ api, getMode }) {
     send.type = 'submit';
     const mic = el('button', 'ai-mic');
     mic.type = 'button';
-    mic.title = 'Sprechen';
-    mic.setAttribute('aria-label', 'Sprechen');
+    mic.title = 'Diktieren';
+    mic.setAttribute('aria-label', 'Diktieren');
     mic.innerHTML = '<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path fill="currentColor" d="M12 15a3 3 0 0 0 3-3V6a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3Zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.92V21h2v-2.08A7 7 0 0 0 19 12h-2Z"/></svg>';
     form.append(mic, input, send);
     const settings = el('form', 'ai-settings');
@@ -249,11 +249,66 @@ export function createAssistant({ api, getMode }) {
         speechSynthesis.speak(utterance);
     }
 
+    // Diktat wie in Chat-Apps: Mikrofon an, frei sprechen (Pausen sind egal),
+    // Mikrofon aus. Der Text bleibt im Feld und kann korrigiert werden;
+    // gesendet wird erst mit Enter oder „Senden“.
+    let base = '';        // Text, der vor dem Diktat schon im Feld stand
+    let spoken = '';      // fertig erkannte Sätze dieses Diktats
+    let sendAfterStop = false;
+
     function setListening(flag) {
         listening = flag;
         mic.classList.toggle('listening', flag);
-        mic.title = flag ? 'Zuhören beenden' : 'Sprechen';
-        input.placeholder = flag ? 'Ich höre zu …' : 'Frage stellen oder Befehl eingeben …';
+        mic.title = flag ? 'Diktat beenden' : 'Diktieren';
+        input.placeholder = flag
+            ? 'Ich höre zu … Zum Beenden Mikrofon erneut klicken.'
+            : 'Frage stellen oder Befehl eingeben …';
+    }
+
+    function startRecognizer() {
+        recognizer = new Recognition();
+        recognizer.lang = 'de-DE';
+        recognizer.continuous = true;      // nicht nach der ersten Pause aufhören
+        recognizer.interimResults = true;
+        recognizer.maxAlternatives = 1;
+        recognizer.onresult = event => {
+            let interim = '';
+            for (let i = event.resultIndex; i < event.results.length; i++) {
+                const part = event.results[i][0].transcript;
+                if (event.results[i].isFinal) spoken += (spoken && !spoken.endsWith(' ') ? ' ' : '') + part.trim();
+                else interim += part;
+            }
+            input.value = [base, spoken, interim.trim()].filter(Boolean).join(' ');
+        };
+        recognizer.onerror = event => {
+            if (event.error === 'not-allowed') {
+                bubble('err', 'Mikrofon ist blockiert. In der Adresszeile auf das Schloss klicken und das Mikrofon erlauben.');
+                setListening(false);
+            } else if (!['no-speech', 'aborted', 'network'].includes(event.error)) {
+                bubble('err', `Spracheingabe: ${event.error}`);
+            }
+        };
+        // Chrome beendet die Erkennung nach längerer Stille trotzdem;
+        // solange das Diktat läuft, starten wir einfach neu.
+        recognizer.onend = () => {
+            if (listening) { try { startRecognizer(); } catch { setListening(false); } return; }
+            finishDictation();
+        };
+        recognizer.start();
+    }
+
+    function stopListening() {
+        if (!listening) return;
+        setListening(false);
+        recognizer?.stop();
+    }
+
+    function finishDictation() {
+        const text = [base, spoken].filter(Boolean).join(' ').trim();
+        input.value = text;
+        if (sendAfterStop && text) { input.value = ''; ask(text); }
+        sendAfterStop = false;
+        if (!text) input.focus();
     }
 
     function listen() {
@@ -261,33 +316,13 @@ export function createAssistant({ api, getMode }) {
             bubble('err', 'Spracheingabe gibt es in diesem Browser nicht. Bitte Chrome oder Edge verwenden.');
             return;
         }
-        if (listening) { recognizer?.stop(); return; }
+        if (listening) { stopListening(); return; }
         window.speechSynthesis?.cancel();
-        recognizer = new Recognition();
-        recognizer.lang = 'de-DE';
-        recognizer.interimResults = true;
-        recognizer.maxAlternatives = 1;
-        let finalText = '';
-        recognizer.onresult = event => {
-            let interim = '';
-            for (let i = event.resultIndex; i < event.results.length; i++) {
-                const part = event.results[i][0].transcript;
-                if (event.results[i].isFinal) finalText += part; else interim += part;
-            }
-            input.value = (finalText + interim).trim();
-        };
-        recognizer.onerror = event => {
-            if (event.error === 'not-allowed') bubble('err', 'Mikrofon ist blockiert. In der Adresszeile auf das Schloss klicken und das Mikrofon erlauben.');
-            else if (event.error !== 'no-speech' && event.error !== 'aborted') bubble('err', `Spracheingabe: ${event.error}`);
-        };
-        recognizer.onend = () => {
-            setListening(false);
-            const text = finalText.trim() || input.value.trim();
-            input.value = '';
-            if (text) ask(text);
-        };
+        base = input.value.trim();
+        spoken = '';
+        sendAfterStop = false;
         setListening(true);
-        recognizer.start();
+        startRecognizer();
     }
     mic.addEventListener('click', listen);
     if (!Recognition) mic.title = 'Spracheingabe nur in Chrome oder Edge';
@@ -337,6 +372,7 @@ export function createAssistant({ api, getMode }) {
                     system: systemPrompt,
                     tools: tools(),
                     onTool: (name, args) => action(TOOL_TEXT[name]?.(args) || name),
+                    onModel: model => { status.textContent = model.split('/').pop(); status.title = `Antwort über ${model}`; },
                 });
                 answer = await conversation.send(text);
             } else {
@@ -355,7 +391,17 @@ export function createAssistant({ api, getMode }) {
         }
     }
 
-    form.addEventListener('submit', event => { event.preventDefault(); const text = input.value; input.value = ''; ask(text); });
+    form.addEventListener('submit', event => {
+        event.preventDefault();
+        if (listening) {   // während des Diktats abschicken: Erkennung still beenden
+            listening = false;
+            setListening(false);
+            if (recognizer) { recognizer.onend = null; recognizer.abort?.(); }
+        }
+        const text = input.value;
+        input.value = '';
+        ask(text);
+    });
     input.addEventListener('keydown', event => {
         if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); form.requestSubmit(); }
     });

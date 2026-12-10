@@ -1,18 +1,43 @@
-// KI-Proxy als Cloudflare Worker (kostenloser Tarif reicht).
-// Der API-Schlüssel liegt nur hier als Secret GEMINI_API_KEY, nie im Browser
-// und nie im Git. Die App schickt ihre Anfragen an diese Adresse statt direkt
-// an Google, der Worker hängt den Schlüssel an und reicht die Antwort durch.
+// KI-Proxy mit Router als Cloudflare Worker (kostenloser Tarif reicht).
+// Die Schlüssel liegen nur hier als Secrets, nie im Browser und nie im Git.
+// Die App schickt ihre Anfragen an diese Adresse. Der Worker probiert die
+// Modelle der Reihe nach durch: Ist eines ausgelastet (429) oder gestört
+// (5xx, 404), nimmt er automatisch das nächste.
 //
 // Variablen im Worker (Settings, Variables and Secrets):
-//   GEMINI_API_KEY   Secret, der Schlüssel aus Google AI Studio
-//   ALLOWED_ORIGINS  Text, erlaubte Seiten, z. B. "http://localhost:*,http://127.0.0.1:*"
-//   MODEL            optional, erzwingt ein Modell, z. B. "gemini-flash-latest"
+//   GEMINI_API_KEY      Secret, Schlüssel aus Google AI Studio
+//   OPENROUTER_API_KEY  Secret, Schlüssel von openrouter.ai (optional, kostenlos)
+//   ALLOWED_ORIGINS     Text, erlaubte Seiten, z. B. "http://localhost:*,http://127.0.0.1:*"
+//   GEMINI_MODELS       Text, optional, Reihenfolge der Gemini-Modelle
+//   OPENROUTER_MODELS   Text, optional, Reihenfolge der OpenRouter-Modelle
 
-const UPSTREAM = 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions';
+const PROVIDERS = [
+    {
+        name: 'gemini',
+        url: 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions',
+        key: env => env.GEMINI_API_KEY,
+        models: env => env.GEMINI_MODELS || 'gemini-flash-latest,gemini-flash-lite-latest',
+    },
+    {
+        name: 'openrouter',
+        url: 'https://openrouter.ai/api/v1/chat/completions',
+        key: env => env.OPENROUTER_API_KEY,
+        models: env => env.OPENROUTER_MODELS || 'openrouter/free',
+    },
+];
+
+// Bei diesen Antworten lohnt sich der nächste Versuch
+const RETRY = new Set([404, 408, 429, 500, 502, 503, 504]);
 
 function originAllowed(origin, list) {
     if (!list.length) return true;
     return list.some(entry => (entry.endsWith('*') ? origin.startsWith(entry.slice(0, -1)) : origin === entry));
+}
+
+function routes(env) {
+    return PROVIDERS.filter(provider => provider.key(env)).flatMap(provider =>
+        provider.models(env).split(',').map(model => model.trim()).filter(Boolean)
+            .map(model => ({ provider, model })));
 }
 
 export default {
@@ -24,27 +49,40 @@ export default {
             'Access-Control-Allow-Origin': ok && origin ? origin : 'null',
             'Access-Control-Allow-Methods': 'POST, OPTIONS',
             'Access-Control-Allow-Headers': 'Content-Type, Authorization',
+            'Access-Control-Expose-Headers': 'X-KI-Modell',
             'Vary': 'Origin',
         };
+        const reply = (text, status) => new Response(text, { status, headers: cors });
         if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: cors });
-        if (!ok) return new Response('Seite nicht freigegeben', { status: 403, headers: cors });
+        if (!ok) return reply('Seite nicht freigegeben', 403);
         const url = new URL(request.url);
-        if (request.method !== 'POST' || !url.pathname.endsWith('/chat/completions')) {
-            return new Response('Nicht gefunden', { status: 404, headers: cors });
-        }
+        if (request.method !== 'POST' || !url.pathname.endsWith('/chat/completions')) return reply('Nicht gefunden', 404);
         const text = await request.text();
-        if (text.length > 200000) return new Response('Anfrage zu groß', { status: 413, headers: cors });
+        if (text.length > 200000) return reply('Anfrage zu groß', 413);
         let body;
-        try { body = JSON.parse(text); } catch { return new Response('Ungültiges JSON', { status: 400, headers: cors }); }
-        if (env.MODEL) body.model = env.MODEL;
-        const upstream = await fetch(UPSTREAM, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${env.GEMINI_API_KEY}` },
-            body: JSON.stringify(body),
-        });
-        return new Response(upstream.body, {
-            status: upstream.status,
-            headers: { ...cors, 'Content-Type': upstream.headers.get('Content-Type') || 'application/json' },
-        });
+        try { body = JSON.parse(text); } catch { return reply('Ungültiges JSON', 400); }
+
+        const list = routes(env);
+        if (!list.length) return reply('Im Worker ist kein Schlüssel hinterlegt', 500);
+        const failures = [];
+        for (const { provider, model } of list) {
+            const upstream = await fetch(provider.url, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${provider.key(env)}` },
+                body: JSON.stringify({ ...body, model }),
+            });
+            if (upstream.ok) {
+                return new Response(upstream.body, {
+                    status: 200,
+                    headers: { ...cors, 'Content-Type': upstream.headers.get('Content-Type') || 'application/json', 'X-KI-Modell': `${provider.name}/${model}` },
+                });
+            }
+            const detail = (await upstream.text()).slice(0, 300);
+            failures.push(`${provider.name}/${model}: ${upstream.status}`);
+            if (!RETRY.has(upstream.status)) {
+                return new Response(detail, { status: upstream.status, headers: { ...cors, 'Content-Type': 'application/json' } });
+            }
+        }
+        return reply(`Alle Modelle ausgelastet oder gestört: ${failures.join('; ')}`, 429);
     },
 };

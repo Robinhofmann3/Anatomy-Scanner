@@ -45,7 +45,7 @@ export function isConfigured(config = loadConfig()) {
 
 // Ein Gespräch mit Werkzeugen. tools: [{ name, description, parameters, run(args) }]
 // Gibt { send(text) } zurück; send liefert die Antwort als Text.
-export function createConversation({ system, tools, onTool }) {
+export function createConversation({ system, tools, onTool, onModel }) {
     const config = loadConfig();
     const history = [];
     const byName = new Map(tools.map(tool => [tool.name, tool]));
@@ -67,6 +67,8 @@ export function createConversation({ system, tools, onTool }) {
             headers: { 'Content-Type': 'application/json', ...headers },
             body: JSON.stringify(body),
         });
+        const routed = response.headers.get('X-KI-Modell');   // vom Proxy gewähltes Modell
+        if (routed) onModel?.(routed);
         if (!response.ok) {
             const detail = await response.text().catch(() => '');
             throw new Error(`KI-Dienst antwortet mit ${response.status}. ${detail.slice(0, 200)}`);
