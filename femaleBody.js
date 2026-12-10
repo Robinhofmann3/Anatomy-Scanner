@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
-import { createSkinMaterial } from './objects_all_obj_organs.js';
+import { createSkinMaterial, applyInternalWindow } from './objects_all_obj_organs.js';
 
 function categoryFor(key, system) {
     if (system === 'skin') return 'skin';
@@ -124,49 +124,6 @@ function alignBreastPositions(model, skin) {
     model.updateMatrixWorld(true);
 }
 
-// Imported anatomy can protrude through the independently fitted skin. When
-// skin is selected, reveal internal layers only through the same viewing window.
-function createInternalMaterial(color, cutout, skinVisible) {
-    const material = new THREE.MeshStandardMaterial({ color, roughness: 0.65, side: THREE.DoubleSide });
-    material.onBeforeCompile = shader => {
-        shader.uniforms.uFemaleSkinVisible = skinVisible;
-        shader.uniforms.uFemaleRingCenter = { value: cutout.center };
-        shader.uniforms.uFemaleRingAxisX = { value: cutout.axisX };
-        shader.uniforms.uFemaleRingAxisY = { value: cutout.axisY };
-        shader.uniforms.uFemaleRingRadius = cutout.radiusUniform || { value: cutout.radius };
-        shader.vertexShader = shader.vertexShader.replace('#include <common>', `
-            #include <common>
-            varying vec3 vFemaleWorldPosition;
-        `).replace('#include <worldpos_vertex>', `
-            #include <worldpos_vertex>
-            vFemaleWorldPosition = (modelMatrix * vec4(transformed, 1.0)).xyz;
-        `);
-        shader.fragmentShader = shader.fragmentShader.replace('#include <common>', `
-            #include <common>
-            varying vec3 vFemaleWorldPosition;
-            uniform float uFemaleSkinVisible;
-            uniform vec3 uFemaleRingCenter;
-            uniform vec3 uFemaleRingAxisX;
-            uniform vec3 uFemaleRingAxisY;
-            uniform float uFemaleRingRadius;
-        `).replace('#include <clipping_planes_fragment>', `
-            #include <clipping_planes_fragment>
-            if (uFemaleSkinVisible > 0.5) {
-                vec3 normal = normalize(cross(uFemaleRingAxisX, uFemaleRingAxisY));
-                vec3 ray = vFemaleWorldPosition - cameraPosition;
-                float denominator = dot(ray, normal);
-                if (abs(denominator) < 0.00001) discard;
-                float t = dot(uFemaleRingCenter - cameraPosition, normal) / denominator;
-                vec3 delta = cameraPosition + ray * t - uFemaleRingCenter;
-                vec2 ringPoint = vec2(dot(delta, uFemaleRingAxisX), dot(delta, uFemaleRingAxisY));
-                if (t <= 0.0 || t >= 1.0 || length(ringPoint) >= uFemaleRingRadius) discard;
-            }
-        `);
-    };
-    material.customProgramCacheKey = () => 'female-covered-parts-v1';
-    return material;
-}
-
 // The same loader serves the main body selector and the standalone test page.
 export async function loadFemaleBody(baseCatalog, cutout, onProgress = () => {}, onDownload = () => {}) {
     const loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
@@ -220,7 +177,9 @@ export async function loadFemaleBody(baseCatalog, cutout, onProgress = () => {},
         else if (/^eye_/.test(key)) {
             // Keep the eyes visible through the surface mesh's eye openings.
             part.material = new THREE.MeshStandardMaterial({ color, roughness: 0.65, side: THREE.DoubleSide });
-        } else part.material = createInternalMaterial(color, cutout, skinVisible);
+        } else part.material = applyInternalWindow(new THREE.MeshStandardMaterial({
+            color, roughness: 0.65, side: THREE.DoubleSide,
+        }), cutout, skinVisible);
         // Protruding source meshes must not cast shadows onto the outer skin.
         part.castShadow = false;
         part.receiveShadow = record.categoryId !== 'skin';

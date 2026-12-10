@@ -263,6 +263,48 @@ export function createSkinMaterial(cutout) {
 }
 
 
+// Imported anatomy can protrude through the independently fitted skin. When
+// skin is selected, reveal internal layers only through the same viewing window.
+export function applyInternalWindow(material, cutout, skinVisible) {
+    material.onBeforeCompile = shader => {
+        shader.uniforms.uBodySkinVisible = skinVisible;
+        shader.uniforms.uBodyRingCenter = { value: cutout.center };
+        shader.uniforms.uBodyRingAxisX = { value: cutout.axisX };
+        shader.uniforms.uBodyRingAxisY = { value: cutout.axisY };
+        shader.uniforms.uBodyRingRadius = cutout.radiusUniform || { value: cutout.radius };
+        shader.vertexShader = shader.vertexShader.replace('#include <common>', `
+            #include <common>
+            varying vec3 vBodyWorldPosition;
+        `).replace('#include <worldpos_vertex>', `
+            #include <worldpos_vertex>
+            vBodyWorldPosition = (modelMatrix * vec4(transformed, 1.0)).xyz;
+        `);
+        shader.fragmentShader = shader.fragmentShader.replace('#include <common>', `
+            #include <common>
+            varying vec3 vBodyWorldPosition;
+            uniform float uBodySkinVisible;
+            uniform vec3 uBodyRingCenter;
+            uniform vec3 uBodyRingAxisX;
+            uniform vec3 uBodyRingAxisY;
+            uniform float uBodyRingRadius;
+        `).replace('#include <clipping_planes_fragment>', `
+            #include <clipping_planes_fragment>
+            if (uBodySkinVisible > 0.5) {
+                vec3 normal = normalize(cross(uBodyRingAxisX, uBodyRingAxisY));
+                vec3 ray = vBodyWorldPosition - cameraPosition;
+                float denominator = dot(ray, normal);
+                if (abs(denominator) < 0.00001) discard;
+                float t = dot(uBodyRingCenter - cameraPosition, normal) / denominator;
+                vec3 delta = cameraPosition + ray * t - uBodyRingCenter;
+                vec2 ringPoint = vec2(dot(delta, uBodyRingAxisX), dot(delta, uBodyRingAxisY));
+                if (t <= 0.0 || t >= 1.0 || length(ringPoint) >= uBodyRingRadius) discard;
+            }
+        `);
+    };
+    material.customProgramCacheKey = () => 'body-covered-parts-v1';
+    return material;
+}
+
 function createPartMaterial(id) {
 
     const baseId = id.endsWith('M') ? id.slice(0, -1) : id;
@@ -420,6 +462,7 @@ export function createCatalogModels(scene, cutout, records, onProgress) {
     const loaded = new Map();
     const pending = new Set();
     const failed = new Set();
+    const skinVisible = { value: 0 };
     let selected = new Set();
     let active = 0;
 
@@ -447,10 +490,15 @@ export function createCatalogModels(scene, cutout, records, onProgress) {
                 obj.traverse(child => {
                     if (!child.isMesh) return;
                     child.geometry.computeVertexNormals();
-                    child.material = record.categoryId === 'skin'
-                        ? createSkinMaterial(cutout) : createPartMaterial(record.fileId);
-                    child.castShadow = true;
-                    child.receiveShadow = true;
+                    const isSkin = record.categoryId === 'skin';
+                    const isEye = record.categoryId === 'organs.senses' &&
+                        /eye|cornea|iris|sclera|lens|choroid|vitreous/i.test(record.nameEn);
+                    const material = isSkin ? createSkinMaterial(cutout) : createPartMaterial(record.fileId);
+                    child.material = isSkin || isEye ? material : applyInternalWindow(material, cutout, skinVisible);
+                    // Skin self-shadowing caused banding on the legs. Internal
+                    // source meshes may protrude and must not shadow the surface.
+                    child.castShadow = false;
+                    child.receiveShadow = !isSkin;
                 });
                 obj.visible = selected.has(record.key);
                 loaded.set(record.key, obj);
@@ -478,6 +526,7 @@ export function createCatalogModels(scene, cutout, records, onProgress) {
             // Toggling a failed model off and back on permits a retry.
             for (const key of failed) if (!selected.has(key) && next.has(key)) failed.delete(key);
             selected = next;
+            skinVisible.value = records.some(record => record.categoryId === 'skin' && selected.has(record.key)) ? 1 : 0;
             for (const [key, obj] of loaded) obj.visible = selected.has(key);
             report();
             pump();
