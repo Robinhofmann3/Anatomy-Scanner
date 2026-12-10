@@ -9,9 +9,10 @@ import { createLights } from './lights.js';
 import {
     createCatalogModels
 } from './objects_all_obj_organs.js';
-import { loadAnatomyCatalog } from './anatomyCatalog.js';
+import { loadAnatomyCatalog, loadMaleViewerCatalog } from './anatomyCatalog.js';
 import { createCategoryPanel } from './categoryPanel.js';
 import { createOrganGame } from './game/organGame.js';
+import { loadFemaleBody } from './femaleBody.js';
 
 
 // ========================================
@@ -148,25 +149,76 @@ const cutout = {
 
     const loadingLabel = createLoadingLabel();
 
-    loadAnatomyCatalog().then(catalog => {
-        let panel;
-        let latestProgress;
-        const models = createCatalogModels(scene, cutout,
-            catalog.models.filter(model => model.source === catalog.defaultSource),
-            progress => {
-                latestProgress = progress;
-                panel?.setProgress(progress);
-            });
-        panel = createCategoryPanel(catalog, selected => models.setSelected(selected));
-        // Refresh once the panel reference exists (initial selection is synchronous).
-        panel.setProgress(latestProgress);
-        loadingLabel.remove();
+    loadAnatomyCatalog().then(async catalog => {
+        const viewerRoot = new THREE.Group();
+        viewerRoot.name = 'BODY_VIEWER';
+        scene.add(viewerRoot);
+        const bodies = new Map();
+        let activeBody = null;
+        let panel = null;
+        let revision = 0;
+        let femaleLoading = null;
+        function report(state, progress) {
+            state.progress = progress;
+            if (activeBody === state) panel?.setProgress(progress);
+        }
+        const maleCatalog = await loadMaleViewerCatalog(catalog);
+        const male = { catalog: maleCatalog, selected: null, progress: null };
+        male.manager = createCatalogModels(viewerRoot, cutout,
+            maleCatalog.models,
+            progress => report(male, progress));
+        male.manager.group.visible = false;
+        bodies.set('male', male);
 
-        // Organ-Party: Spielesammlung mit Glücksrad (siehe game/README.md)
+        async function changeBody(type) {
+            const request = ++revision;
+            activeBody = null;
+            panel?.setBusy(type === 'female' ? 'Weibliches Modell wird geladen …' : 'Männliches Modell wird geladen …');
+            for (const state of bodies.values()) state.manager.group.visible = false;
+            try {
+                let state = bodies.get(type);
+                if (!state) {
+                    if (!femaleLoading) {
+                        let female;
+                        femaleLoading = loadFemaleBody(catalog, cutout,
+                            progress => { if (female) report(female, progress); },
+                            progress => {
+                                if (request === revision && progress.total) {
+                                    panel?.setBusy(`Weibliches Modell wird geladen: ${Math.round(progress.loaded / progress.total * 100)} %`);
+                                }
+                            }).then(manager => {
+                                female = { catalog: manager.catalog, manager, selected: null, progress: null };
+                                viewerRoot.add(manager.group);
+                                bodies.set('female', female);
+                                return female;
+                            }).catch(error => { femaleLoading = null; throw error; });
+                    }
+                    state = await femaleLoading;
+                }
+                // A late download may populate the cache, but only the most
+                // recent selection can become the visible body and panel.
+                if (request !== revision) return;
+                panel?.element.remove();
+                activeBody = state;
+                state.manager.group.visible = true;
+                panel = createCategoryPanel(state.catalog, selected => {
+                    state.selected = selected;
+                    state.manager.setSelected(selected);
+                }, { bodyType: type, initialSelection: state.selected, onBodyChange: changeBody });
+                if (state.progress) panel.setProgress(state.progress);
+                panel.element.dataset.body = type;
+            } catch (error) {
+                if (request !== revision) return;
+                console.error('Körpermodell konnte nicht geladen werden', error);
+                panel?.setError('Modell konnte nicht geladen werden. Erneut versuchen oder anderes Modell wählen.', () => changeBody(type));
+            }
+        }
+        changeBody('male');
+        loadingLabel.remove();
         window.organGame = createOrganGame({
             scene, camera, controls, catalog,
             canvas: renderer.domElement,
-            viewerGroup: models.group,
+            viewerGroup: viewerRoot,
             magnifier: ring,
         });
     }).catch(error => {

@@ -70,9 +70,9 @@ export function createStage({ scene, camera, controls, canvas, catalog, viewerGr
     function loadParts(records, onEach) {
         const loader = new OBJLoader();
         const cache = new Map();
-        for (const child of viewerGroup?.children || []) {
+        viewerGroup?.traverse(child => {
             if (child.userData.catalogKey) cache.set(child.userData.catalogKey, child);
-        }
+        });
         const queue = [...records];
         const results = new Map();
         return new Promise(resolve => {

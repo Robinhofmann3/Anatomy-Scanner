@@ -168,7 +168,7 @@ function colorForId(id) {
 // MATERIALIEN
 // ========================================
 
-function createSkinMaterial(cutout) {
+export function createSkinMaterial(cutout) {
 
     const material = new THREE.MeshStandardMaterial({
 

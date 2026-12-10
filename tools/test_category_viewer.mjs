@@ -5,6 +5,7 @@ const catalog = JSON.parse(await readFile(new URL('../Data/anatomy-catalog.json'
 const moduleUrl = source => 'data:text/javascript;base64,' + Buffer.from(source).toString('base64');
 const catalogSource = await readFile(new URL('../anatomyCatalog.js', import.meta.url), 'utf8');
 const groupingSource = await readFile(new URL('../organGroups.js', import.meta.url), 'utf8');
+const muscleSource = await readFile(new URL('../muscleGroups.js', import.meta.url), 'utf8');
 const { getOrganDisplayGroups } = await import(moduleUrl(groupingSource));
 
 class Element {
@@ -17,6 +18,7 @@ globalThis.document = { createElement: tag => new Element(tag), body: new Elemen
 let panelSource = await readFile(new URL('../categoryPanel.js', import.meta.url), 'utf8');
 panelSource = panelSource.replace("'./anatomyCatalog.js'", JSON.stringify(moduleUrl(catalogSource)));
 panelSource = panelSource.replace("'./organGroups.js'", JSON.stringify(moduleUrl(groupingSource)));
+panelSource = panelSource.replace("'./muscleGroups.js'", JSON.stringify(moduleUrl(muscleSource)));
 const { createCategoryPanel } = await import(moduleUrl(panelSource));
 let selection;
 createCategoryPanel(catalog, value => { selection = value; });
