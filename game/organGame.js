@@ -86,5 +86,5 @@ export function createOrganGame({ scene, camera, controls, canvas, catalog, view
     }
 
     // Für Tests/Debugging in der Browser-Konsole: window.organGame
-    return { stage, ui, games: GAMES, newGame, exit: exitGame };
+    return { stage, ui, atlas, games: GAMES, newGame, exit: exitGame };
 }

@@ -13,6 +13,7 @@ import { loadAnatomyCatalog, loadMaleViewerCatalog } from './anatomyCatalog.js';
 import { createCategoryPanel } from './categoryPanel.js';
 import { createOrganGame } from './game/organGame.js';
 import { loadFemaleBody } from './femaleBody.js';
+import { createAppShell } from './assistant/appShell.js';
 
 
 // ========================================
@@ -221,6 +222,8 @@ const cutout = {
             viewerGroup: viewerRoot,
             magnifier: ring,
         });
+        // Startauswahl Kinder/Erwachsene, Modellumschalter und KI-Assistent (assistant/)
+        createAppShell({ camera, controls, viewerRoot, changeBody, organGame: window.organGame });
     }).catch(error => {
         loadingLabel.textContent = 'Kategorien konnten nicht geladen werden. Bitte Seite neu laden.';
         console.error(error);
