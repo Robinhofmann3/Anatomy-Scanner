@@ -5,6 +5,8 @@
 // (5xx, 404), nimmt er automatisch das nächste.
 //
 // Variablen im Worker (Settings, Variables and Secrets):
+//   GWDG_API_KEY        Secret, Schlüssel aus saia.gwdg.de/keys (erste Wahl)
+//   GWDG_MODELS         Text, optional, Reihenfolge der GWDG-Modelle
 //   GEMINI_API_KEY      Secret, Schlüssel aus Google AI Studio
 //   OPENROUTER_API_KEY  Secret, Schlüssel von openrouter.ai (optional, kostenlos)
 //   ALLOWED_ORIGINS     Text, erlaubte Seiten, z. B. "http://localhost:*,http://127.0.0.1:*"
@@ -12,6 +14,12 @@
 //   OPENROUTER_MODELS   Text, optional, Reihenfolge der OpenRouter-Modelle
 
 const PROVIDERS = [
+    {
+        name: 'gwdg',   // Hochschulzugang (GWDG / KISSKI, Chat AI), erste Wahl
+        url: 'https://chat-ai.academiccloud.de/v1/chat/completions',
+        key: env => env.GWDG_API_KEY,
+        models: env => env.GWDG_MODELS || 'openai-gpt-oss-120b,meta-llama-3.1-8b-instruct',
+    },
     {
         name: 'gemini',
         url: 'https://generativelanguage.googleapis.com/v1beta/openai/chat/completions',
@@ -26,8 +34,8 @@ const PROVIDERS = [
     },
 ];
 
-// Bei diesen Antworten lohnt sich der nächste Versuch
-const RETRY = new Set([404, 408, 429, 500, 502, 503, 504]);
+// Bei diesen Antworten lohnt sich der nächste Versuch (auch 401/403: Modell für diesen Schlüssel nicht freigegeben)
+const RETRY = new Set([401, 403, 404, 408, 429, 500, 502, 503, 504]);
 
 function originAllowed(origin, list) {
     if (!list.length) return true;
